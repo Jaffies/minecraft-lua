@@ -1,0 +1,11 @@
+{
+	"$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+	"runtime.version": "LuaJIT",
+	"hint.enable": false,
+	"Lua.runtime.version": "LuaJIT",
+	"Lua.format.defaultConfig": {
+		"indent_style": "tab",
+		"indent_size": "2"
+	},
+	"workspace.checkThirdParty": false
+}
