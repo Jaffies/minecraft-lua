@@ -47,6 +47,9 @@
 ---@field setsockopt fun(sockfd : INT, level : LEVELS, optname : OPTNAMES, optval : any, optlen : INT)
 ---@field epoll_create fun(size : INT) : INT
 ---@field fcntl fun(fd : INT, op : FCNTL_OPTION, ...) : INT
+---@field accept fun(sock : INT, sockaddr : any, socklen : INT)
+---@field recv fun(sockfd : INT, buff : any, size : INT, flags : INT) : INT
+---@field send fun(sockfd : INT, buff : any, size : INT, flags : INT) : INT
 
 local ffi = require 'ffi'
 
@@ -86,6 +89,9 @@ ffi.cdef([[
 	int setsockopt(int sockfd, int level, int optname, const void* optval, unsigned int optlen);
 	int epoll_create(int size);
 	int fcntl(int fd, int op, ...);
+	int accept(int sockfd, struct sockaddr * addr, unsigned int* addrlen);
+	size_t recv(int sockfd, void* buf, size_t size, int flags);
+	size_t send(int sockfd, void* buf, size_t size, int flags);
 ]])
 
 ---@class ffi.C : ffi.namespace*
@@ -177,6 +183,43 @@ function SOCKET:SetBlocking(blocking)
 	flags = blocking and bit.band(flags, bit.bnot(O_NONBLOCK)) or bit.bor(flags, O_NONBLOCK)
 
 	self:SetFlags(flags)
+end
+
+---@return INT, sockaddr_in
+function SOCKET:Accept()
+	---@class sockaddr_in
+	local clientaddr = ffi.new('struct sockaddr_in')
+	local len = ffi.new('unsigned int[1]')
+	len[0] = ffi.sizeof(clientaddr)
+
+	local sock = c.accept(self.sfd, ffi.cast('struct sockaddr *', clientaddr), len)
+
+	return sock, clientaddr
+end
+
+---@param csock INT
+---@param buffer any
+---@param size INT
+---@param flags INT
+---@return INT
+function SOCKET:Recv(csock, buffer, size, flags)
+	return c.recv(csock, buffer, size, flags)
+end
+
+---@param csock INT
+---@param buffer any
+---@param size INT
+---@param flags INT
+---@return INT
+function SOCKET:Send(csock, buffer, size, flags)
+	return c.send(csock, buffer, size, flags)
+end
+
+---@param csock INT
+function SOCKET:CloseClientSocket(csock)
+	if c.close(csock) < 0 then
+		error(string.format('Couldnt close client socket, errno is %i', ffi.errno()))
+	end
 end
 
 ---@type fun() : LuaTCPSocket
