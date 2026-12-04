@@ -28,7 +28,7 @@ hook.Add(socket, 'TestRead', function(operation, clientfd, canSend)
 			socket:Write(clientfd, buffer)
 			socket:WriteBuffer(clientfd, mallocedBuffer, len)
 
-			return false, true --Although you can use socket:ForceCloseClientSocket
+			return true, true --Although you can use socket:ForceCloseClientSocket
 		end
 	end
 end)
