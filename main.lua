@@ -1,18 +1,47 @@
+local hook = require 'hooks'
 local Socket = require 'sockets'
 
 local socket = Socket()
-
+local ffi = require 'ffi'
 socket:Bind('0.0.0.0', 25565)
-socket:Listen(4096)
-socket:SetBlocking(true)
+socket:Listen()
+socket:SetBlocking(false)
 
-local csock = socket:Accept()
+---@class ffi.C
+local c = ffi.C
 
-local ffi = require('ffi')
-local buffer = ffi.new('char[256]')
+hook.Add(socket, 'TestRead', function(operation, clientfd, canSend)
+	if operation == "disconnect" then
+		print("Client disconnected")
+	elseif operation == 'read' then
+		local buffer = socket:Read(clientfd)
 
-socket:Recv(csock, buffer, ffi.sizeof(buffer) or 0, 0)
+		if not buffer then return false end
 
-socket:Send(csock, buffer, ffi.sizeof(buffer) or 0, 0)
+		if canSend then
+			local len = 10
+			local mallocedBuffer = c.malloc(len)
+			ffi.fill(mallocedBuffer, len, 52)
+
+			ffi.cast('char*', mallocedBuffer)[len - 1] = 54
+			buffer:put('...END')
+			socket:Write(clientfd, buffer)
+			socket:WriteBuffer(clientfd, mallocedBuffer, len)
+
+			return true
+		else
+			print('cant send, but can send buffer', buffer)
+		end
+
+		return false
+	end
+end)
+
+socket:InitPoll()
+
+while true do
+	socket:Update()
+	---Do data
+end
 
 socket:Close()

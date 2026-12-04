@@ -1,2 +1,3 @@
 ---@alias INT ffi.cdata*|integer
 ---@alias FLOAT ffi.cdata*|number
+---@alias POINTER ffi.cdata*?

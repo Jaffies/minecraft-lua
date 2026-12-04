@@ -1,3 +1,12 @@
+---@class hook
+local hook = require('hooks')
+
+local stringBuffer = require('string.buffer')
+
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT, canSend : boolean) : boolean)
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT))
+hook.Add = hook.Add
+
 ---@alias SOCKET_DOMAIN
 ---| 0 #AF_UNIX
 ---| 1 #AF_LOCAL
@@ -36,6 +45,17 @@
 ---@class sockaddr : ffi.cdata*
 ---@field sa_family INT
 
+---@class pollfd : ffi.cdata*
+---@field fd INT
+---@field events INT
+---@field revents INT
+
+---@class ssq : ffi.cdata*
+---@field fd INT
+---@field size INT
+---@field sent INT
+---@field buff POINTER
+
 ---@class ffi.C
 ---@field socket fun(domain: SOCKET_DOMAIN, type : SOCKET_TYPE, protocol : INT) : INT
 ---@field close fun(fd : INT) : INT
@@ -44,12 +64,15 @@
 ---@field connect fun(socket : INT, address : sockaddr, address_len : INT) : INT
 ---@field bind fun(socket : INT, address : sockaddr, address_len : INT) : INT
 ---@field listen fun(socket : INT, backlog : INT) : INT
----@field setsockopt fun(sockfd : INT, level : LEVELS, optname : OPTNAMES, optval : any, optlen : INT)
+---@field setsockopt fun(sockfd : INT, level : LEVELS, optname : OPTNAMES, optval : POINTER, optlen : INT)
 ---@field epoll_create fun(size : INT) : INT
 ---@field fcntl fun(fd : INT, op : FCNTL_OPTION, ...) : INT
----@field accept fun(sock : INT, sockaddr : any, socklen : INT)
----@field recv fun(sockfd : INT, buff : any, size : INT, flags : INT) : INT
----@field send fun(sockfd : INT, buff : any, size : INT, flags : INT) : INT
+---@field accept fun(sock : INT, sockaddr : POINTER, socklen : INT)
+---@field recv fun(sockfd : INT, buff : POINTER, size : INT, flags : INT) : INT
+---@field send fun(sockfd : INT, buff : POINTER, size : INT, flags : INT) : INT
+---@field poll fun(fds : pollfd[], nfds : INT, timeout : INT) : INT
+---@field malloc fun(size : INT) : POINTER
+---@field free fun(p : POINTER)
 
 local ffi = require 'ffi'
 
@@ -80,10 +103,26 @@ ffi.cdef([[
 	int bind(int socket, const struct sockaddr *address, unsigned int address_len);
 	int listen(int socket, int backlog);
 
+	struct pollfd {
+	    int fd;         // the socket descriptor
+	    short events;   // bitmap of events we're interested in
+	    short revents;  // on return, bitmap of events that occurred
+	};
+
+	struct ssq { // Socket send queue
+		unsigned char* buff; // 8 bytes?
+		int fd; // 4 bytes
+		unsigned int sent; // 4 bytes
+		unsigned int size; // 4 bytes
+	};
+
 	typedef struct {
 		struct sockaddr_in* addr;
 		int sfd;
-		int epoll;
+		unsigned short pollsize;
+		unsigned short send_queue_size;
+		struct pollfd pollfds[256]; // 256 active sockets
+		struct ssq send_queue[64];
 	} LuaTCPSocket;
 
 	int setsockopt(int sockfd, int level, int optname, const void* optval, unsigned int optlen);
@@ -92,7 +131,23 @@ ffi.cdef([[
 	int accept(int sockfd, struct sockaddr * addr, unsigned int* addrlen);
 	size_t recv(int sockfd, void* buf, size_t size, int flags);
 	size_t send(int sockfd, void* buf, size_t size, int flags);
+	int poll(struct pollfd *fds, unsigned long int nfds, int timeout);
+
+	void *malloc(size_t size);
+    void free(void* p);
 ]])
+
+local POLLIN = 0x001
+local POLLOUT = 0x004
+local POLLHUP = 0x010
+
+local MSG_PEEK = 0x02
+
+local MAX_POLL_SIZE = 256 -- Basically max active sockets
+local MAX_SEND_QUEUE = 64 -- Max queue for send data
+
+local DEFAULT_BUFF_SIZE = 2048
+local MAX_SEND_DATA_SIZE = 1024 * 64 -- 512kb
 
 ---@class ffi.C : ffi.namespace*
 local c = ffi.C
@@ -100,7 +155,10 @@ local c = ffi.C
 ---@class LuaTCPSocket : ffi.cdata*
 ---@field addr sockaddr_in?
 ---@field sfd INT
----@field poll INT
+---@field pollsize INT
+---@field send_queue_size INT
+---@field pollfds pollfd[]
+---@field send_queue ssq[]
 local SOCKET = {}
 
 SOCKET.__new = function(type)
@@ -124,8 +182,7 @@ end
 
 SOCKET.__index = SOCKET
 
-function SOCKET:Connect()
-end
+function SOCKET:Connect() end
 
 function SOCKET:Close()
 	if c.close(self.sfd) < 0 then
@@ -157,9 +214,8 @@ function SOCKET:Bind(ip, port)
 	self.addr = addr
 end
 
----@param backlog INT
-function SOCKET:Listen(backlog)
-	if c.listen(self.sfd, backlog) ~= 0 then
+function SOCKET:Listen()
+	if c.listen(self.sfd, 1024) ~= 0 then
 		error(string.format('Couldnt make socket to listen, errno is %i', ffi.errno()))
 	end
 end
@@ -198,7 +254,7 @@ function SOCKET:Accept()
 end
 
 ---@param csock INT
----@param buffer any
+---@param buffer POINTER
 ---@param size INT
 ---@param flags INT
 ---@return INT
@@ -207,7 +263,7 @@ function SOCKET:Recv(csock, buffer, size, flags)
 end
 
 ---@param csock INT
----@param buffer any
+---@param buffer POINTER
 ---@param size INT
 ---@param flags INT
 ---@return INT
@@ -219,6 +275,227 @@ end
 function SOCKET:CloseClientSocket(csock)
 	if c.close(csock) < 0 then
 		error(string.format('Couldnt close client socket, errno is %i', ffi.errno()))
+	end
+end
+
+function SOCKET:InitPoll()
+	if self.pollsize > 0 then
+		error('Tried to init poll when we are already use poll')
+	end
+
+	self.pollfds[0].fd = self.sfd
+	self.pollfds[0].events = bit.bor(POLLIN, POLLOUT, POLLHUP)
+	self.pollsize = 1
+end
+
+---@param csock INT
+function SOCKET:AddToPoll(csock)
+	self.pollfds[self.pollsize].fd = csock
+	self.pollfds[self.pollsize].events = bit.bor(POLLHUP, POLLIN, POLLOUT)
+	self.pollfds[self.pollsize].revents = 0
+
+
+	self.pollsize = self.pollsize + 1
+end
+
+---@param id INT #index, not socket
+function SOCKET:RemoveFromPoll(id)
+	self.pollfds[id] = self.pollfds[self.pollsize - 1]
+
+	self.pollsize = self.pollsize - 1
+
+	self.pollfds[self.pollsize].fd = 0
+	self.pollfds[self.pollsize].events = 0
+	self.pollfds[self.pollsize].revents = 0
+end
+
+function SOCKET:Update()
+	if self.pollsize <= 0 then
+		return
+	end
+
+	local events = c.poll(self.pollfds, self.pollsize, 0)
+
+	if events > 0 then
+		if bit.band(self.pollfds[0].revents, POLLIN) ~= 0 and self.pollsize + 1 < MAX_POLL_SIZE then
+			local csock = self:Accept()
+
+			if csock > 0 then
+				self:AddToPoll(csock)
+			end
+		end
+
+		local i = 1
+
+		local byteBuff = ffi.new('char[1]')
+
+		while i < self.pollsize do
+			local pollfd = self.pollfds[i]
+
+			local canSend = bit.band(pollfd.revents --[[@as integer]], POLLOUT) ~= 0 and
+				bit.band(pollfd.revents --[[@as integer]], POLLHUP) == 0
+			if bit.band(pollfd.revents --[[@as integer]], POLLIN) ~= 0 then
+				local peeked = self:Recv(pollfd.fd, byteBuff, 1, MSG_PEEK)
+
+				if peeked < 0 then
+					error('Couldnt read from client socket for some reason')
+				elseif peeked == 0 then
+					hook.Run(self, 'disconnect', pollfd.fd)
+
+					self:CloseClientSocket(pollfd.fd)
+					self:RemoveFromPoll(i)
+
+					goto next
+				else
+					local sent = hook.Run(self, "read", pollfd.fd, canSend) or false
+
+					if not sent and canSend then
+						self:SendQueueData(pollfd.fd)
+					end
+				end
+			elseif canSend then
+				self:SendQueueData(pollfd.fd)
+			end
+
+			if bit.band(pollfd.revents --[[@as integer]], POLLHUP) ~= 0 then
+				hook.Run(self, 'disconnect', pollfd.fd)
+
+				self:CloseClientSocket(pollfd.fd)
+				self:RemoveFromPoll(i)
+
+				goto next
+			end
+
+			i = i + 1
+
+			::next::
+		end
+	end
+end
+
+---@param csock INT
+function SOCKET:Read(csock)
+	local buffer = stringBuffer.new()
+
+	local ref, len = buffer:reserve(DEFAULT_BUFF_SIZE)
+
+	local bytesRead = self:Recv(csock, ref, len, 0)
+
+	if bytesRead < 0 then
+		return error(string.format('Couldnt read socket, errno is %i', ffi.errno()))
+	end
+
+	if bytesRead > 0 and bytesRead <= len then
+		buffer:commit(tonumber(bytesRead) or 0)
+		return buffer
+	end
+end
+
+---To keep lua ffi buffers from GC
+---@type table<string.buffer, true>
+local ANCHOR = {}
+
+---@param csock INT
+---@param buffer string.buffer
+function SOCKET:Write(csock, buffer)
+	local ref, length = buffer:ref()
+
+	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+	local bytesSent = self:Send(csock, ref, sendLength, 0)
+
+	if length > bytesSent then
+		ANCHOR[buffer] = true -- Dont delete it GC I BEG U
+		self:AddToSendQueue(csock, ref, length, bytesSent)
+	end
+end
+
+---Should be used only with malloc buffers, since send data queries will try to free it without anchoring string buffer
+---Dont free buffer yourself
+---@param csock INT
+---@param buffer POINTER
+---@param length INT
+function SOCKET:WriteBuffer(csock, buffer, length)
+	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+	local bytesSent = self:Send(csock, buffer, sendLength, 0)
+
+	if length > bytesSent then
+		self:AddToSendQueue(csock, buffer, length, bytesSent)
+	else
+		c.free(buffer)
+	end
+end
+
+---@param csock INT
+---@param buffer POINTER
+---@param length INT
+---@param bytesSent INT
+function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
+	if self.send_queue_size + 1 > MAX_SEND_QUEUE then
+		return error('#LuaTCPSocket.send_queue > MAX_SEND_QUEUE overflow')
+	end
+
+	self.send_queue[self.send_queue_size].buff = buffer
+	self.send_queue[self.send_queue_size].fd = csock
+	self.send_queue[self.send_queue_size].size = length
+	self.send_queue[self.send_queue_size].sent = bytesSent
+
+	self.send_queue_size = self.send_queue_size + 1
+end
+
+---@param id INT # index!!!
+function SOCKET:RemoveFromSendQueue(id)
+	local buff, len = self.send_queue[id].buff, self.send_queue[id].size
+
+	local hasAnchor = false
+	for k in pairs(ANCHOR) do
+		local buff1, len1 = k:ref()
+
+		if buff == buff1 and len == len1 then
+			ANCHOR[k] = nil
+			hasAnchor = true
+			break
+		end
+	end
+
+	if not hasAnchor then
+		---Then it's probably a buffer from SOCKET:SendBuffer
+		c.free(buff) --- VERY MEMORY UNSAFE FORGIVE ME GOD
+	end
+
+	self.send_queue_size = self.send_queue_size - 1
+	self.send_queue[id] = self.send_queue[self.send_queue_size]
+
+	self.send_queue[self.send_queue_size].buff = nil
+	self.send_queue[self.send_queue_size].fd = 0
+	self.send_queue[self.send_queue_size].sent = 0
+	self.send_queue[self.send_queue_size].size = 0
+end
+
+---@param csock INT
+function SOCKET:SendQueueData(csock)
+	for i = 0, self.send_queue_size - 1 do
+		local ssq = self.send_queue[i]
+		if ssq.fd == csock then
+			local length = ssq.size - ssq.sent
+
+			if length < 0 then
+				return error('ssq.size < ssq.sent')
+			end
+
+			local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+
+			local bytesSent = self:Send(csock, ssq.buff + ssq.sent, sendLength, 0)
+
+			if length == bytesSent then
+				self:RemoveFromPoll(i)
+			elseif bytesSent < 0 then
+				error('Could not send data from SendQueueData')
+			else
+				ssq.sent = ssq.sent + bytesSent
+			end
+
+			return
+		end
 	end
 end
 
