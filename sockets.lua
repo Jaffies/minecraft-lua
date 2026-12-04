@@ -3,7 +3,7 @@ local hook = require('hooks')
 
 local stringBuffer = require('string.buffer')
 
----@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT, canSend : boolean) : boolean)
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT, canSend : boolean) : boolean?, boolean?)
 ---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT))
 hook.Add = hook.Add
 
@@ -309,6 +309,21 @@ function SOCKET:RemoveFromPoll(id)
 	self.pollfds[self.pollsize].revents = 0
 end
 
+---Force clean connection
+---@param csock INT
+function SOCKET:ForceCloseClientSocket(csock)
+	for i = 0, self.pollsize do
+		local pollfd = self.pollfds[i]
+		if pollfd.fd == csock then
+			self:RemoveFromPoll(i)
+			break
+		end
+	end
+
+	self:CleanSendQueue(csock)
+	self:CloseClientSocket(csock)
+end
+
 function SOCKET:Update()
 	if self.pollsize <= 0 then
 		return
@@ -342,12 +357,22 @@ function SOCKET:Update()
 				elseif peeked == 0 then
 					hook.Run(self, 'disconnect', pollfd.fd)
 
+					self:CleanSendQueue(pollfd.fd)
 					self:CloseClientSocket(pollfd.fd)
 					self:RemoveFromPoll(i)
 
 					goto next
 				else
-					local sent = hook.Run(self, "read", pollfd.fd, canSend) or false
+					local sent, close = hook.Run(self, "read", pollfd.fd, canSend)
+
+					if close then
+						hook.Run(self, 'disconnect', pollfd.fd)
+
+						self:CleanSendQueue(pollfd.fd)
+						self:CloseClientSocket(pollfd.fd)
+						self:RemoveFromPoll(i)
+						goto next
+					end
 
 					if not sent and canSend then
 						self:SendQueueData(pollfd.fd)
@@ -360,6 +385,7 @@ function SOCKET:Update()
 			if bit.band(pollfd.revents --[[@as integer]], POLLHUP) ~= 0 then
 				hook.Run(self, 'disconnect', pollfd.fd)
 
+				self:CleanSendQueue(pollfd.fd)
 				self:CloseClientSocket(pollfd.fd)
 				self:RemoveFromPoll(i)
 
@@ -440,6 +466,20 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 	self.send_queue[self.send_queue_size].sent = bytesSent
 
 	self.send_queue_size = self.send_queue_size + 1
+end
+
+---@param csock INT
+function SOCKET:CleanSendQueue(csock)
+	local i = 0
+	while i < self.send_queue_size do
+		local ssq = self.send_queue[i]
+
+		if ssq.fd == csock then
+			self:RemoveFromSendQueue(i)
+		else
+			i = i + 1
+		end
+	end
 end
 
 ---@param id INT # index!!!

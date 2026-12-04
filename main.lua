@@ -16,10 +16,10 @@ hook.Add(socket, 'TestRead', function(operation, clientfd, canSend)
 	elseif operation == 'read' then
 		local buffer = socket:Read(clientfd)
 
-		if not buffer then return false end
+		if not buffer then return false, false end
 
 		if canSend then
-			local len = 10
+			local len = 128
 			local mallocedBuffer = c.malloc(len)
 			ffi.fill(mallocedBuffer, len, 52)
 
@@ -28,12 +28,8 @@ hook.Add(socket, 'TestRead', function(operation, clientfd, canSend)
 			socket:Write(clientfd, buffer)
 			socket:WriteBuffer(clientfd, mallocedBuffer, len)
 
-			return true
-		else
-			print('cant send, but can send buffer', buffer)
+			return false, true --Although you can use socket:ForceCloseClientSocket
 		end
-
-		return false
 	end
 end)
 
