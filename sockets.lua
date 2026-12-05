@@ -121,8 +121,8 @@ ffi.cdef([[
 		int sfd;
 		unsigned short pollsize;
 		unsigned short send_queue_size;
-		struct pollfd pollfds[256]; // 256 active sockets
-		struct ssq send_queue[64];
+		struct pollfd pollfds[512];
+		struct ssq send_queue[512]; // senq_queue_size = pollfds_size
 	} LuaTCPSocket;
 
 	int setsockopt(int sockfd, int level, int optname, const void* optval, unsigned int optlen);
@@ -143,11 +143,14 @@ local POLLHUP = 0x010
 
 local MSG_PEEK = 0x02
 
-local MAX_POLL_SIZE = 256 -- Basically max active sockets
-local MAX_SEND_QUEUE = 64 -- Max queue for send data
+local MAX_POLL_SIZE = 512            -- Basically max active sockets
+local MAX_SEND_QUEUE = MAX_POLL_SIZE -- Max queue for send data
 
 local DEFAULT_BUFF_SIZE = 2048
-local MAX_SEND_DATA_SIZE = 1024 * 64 -- 512kb
+local MAX_SEND_DATA_SIZE = 1024 * 512 -- 512kb
+
+local EAGAIN = 11
+local EWOULDBLOCK = EAGAIN
 
 ---@class ffi.C : ffi.namespace*
 local c = ffi.C
@@ -429,6 +432,18 @@ function SOCKET:Write(csock, buffer)
 	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
 	local bytesSent = self:Send(csock, ref, sendLength, 0)
 
+	if bytesSent < 0 then
+		local errno = ffi.errno()
+
+		if errno == EAGAIN or errno == EWOULDBLOCK then
+			---We cant write yet, lets send it to sendqueue
+			self:AddToSendQueue(csock, ref, length, 0)
+			return
+		else
+			return error(string.format('Couldnt write to socket! Error is %i', ffi.errno()))
+		end
+	end
+
 	if length > bytesSent then
 		ANCHOR[buffer] = true -- Dont delete it GC I BEG U
 		self:AddToSendQueue(csock, ref, length, bytesSent)
@@ -444,11 +459,37 @@ function SOCKET:WriteBuffer(csock, buffer, length)
 	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
 	local bytesSent = self:Send(csock, buffer, sendLength, 0)
 
+	if bytesSent < 0 then
+		local errno = ffi.errno()
+		if errno == EAGAIN or errno == EWOULDBLOCK then
+			---We cant write yet, lets send it to sendqueue
+			self:AddToSendQueue(csock, buffer, length, 0)
+			return
+		else
+			return error(string.format('Couldnt write to socket! Error is %i', ffi.errno()))
+		end
+	end
+
 	if length > bytesSent then
 		self:AddToSendQueue(csock, buffer, length, bytesSent)
 	else
 		c.free(buffer)
 	end
+end
+
+function SOCKET:ClearSendQeueueBuffer(buff, len)
+	print('Clear send qeueue buffer', debug.traceback())
+	for k in pairs(ANCHOR) do
+		local buff1, len1 = k:ref()
+
+		if buff == buff1 and len == len1 then
+			ANCHOR[k] = nil
+			return
+		end
+	end
+
+	---Then it's probably a buffer from SOCKET:SendBuffer or Copy-On-Write queue buffer
+	c.free(buff) --- VERY MEMORY UNSAFE FORGIVE ME GOD
 end
 
 ---@param csock INT
@@ -458,6 +499,33 @@ end
 function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 	if self.send_queue_size + 1 > MAX_SEND_QUEUE then
 		return error('#LuaTCPSocket.send_queue > MAX_SEND_QUEUE overflow')
+	end
+
+	for i = 0, self.send_queue_size - 1 do
+		local ssq = self.send_queue[i]
+
+		if ssq.fd == csock then
+			---Copy on write stuff
+			local leftLength = ssq.size - ssq.sent
+
+			if leftLength < 0 then
+				return error('ssq.size < ssq.sent')
+			end
+
+			local newBuffer = c.malloc(length + leftLength)
+
+			ffi.copy(newBuffer, ssq.buff + ssq.sent, leftLength)
+			ffi.copy(ffi.cast('char *', newBuffer) + leftLength, buffer, length --[[@as integer]])
+
+			self:ClearSendQeueueBuffer(buffer, length)
+			self:ClearSendQeueueBuffer(ssq.buff, ssq.size)
+
+			ssq.buff = newBuffer
+			ssq.sent = 0
+			ssq.size = length + leftLength
+
+			return
+		end
 	end
 
 	self.send_queue[self.send_queue_size].buff = buffer
@@ -470,14 +538,12 @@ end
 
 ---@param csock INT
 function SOCKET:CleanSendQueue(csock)
-	local i = 0
-	while i < self.send_queue_size do
+	for i = 0, self.send_queue_size - 1 do
 		local ssq = self.send_queue[i]
 
 		if ssq.fd == csock then
 			self:RemoveFromSendQueue(i)
-		else
-			i = i + 1
+			return
 		end
 	end
 end
@@ -486,21 +552,7 @@ end
 function SOCKET:RemoveFromSendQueue(id)
 	local buff, len = self.send_queue[id].buff, self.send_queue[id].size
 
-	local hasAnchor = false
-	for k in pairs(ANCHOR) do
-		local buff1, len1 = k:ref()
-
-		if buff == buff1 and len == len1 then
-			ANCHOR[k] = nil
-			hasAnchor = true
-			break
-		end
-	end
-
-	if not hasAnchor then
-		---Then it's probably a buffer from SOCKET:SendBuffer
-		c.free(buff) --- VERY MEMORY UNSAFE FORGIVE ME GOD
-	end
+	self:ClearSendQeueueBuffer(buff, len)
 
 	self.send_queue_size = self.send_queue_size - 1
 	self.send_queue[id] = self.send_queue[self.send_queue_size]
@@ -527,7 +579,7 @@ function SOCKET:SendQueueData(csock)
 			local bytesSent = self:Send(csock, ssq.buff + ssq.sent, sendLength, 0)
 
 			if length == bytesSent then
-				self:RemoveFromPoll(i)
+				self:RemoveFromSendQueue(i)
 			elseif bytesSent < 0 then
 				error('Could not send data from SendQueueData')
 			else
