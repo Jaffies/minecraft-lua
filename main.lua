@@ -12,7 +12,7 @@ local c = ffi.C
 
 hook.Add(socket, 'TestRead', function(operation, clientfd, canSend)
 	if operation == "disconnect" then
-		print("Client disconnected")
+		print(string.format("Client disconnected (socket is %i), reason is %s", clientfd, canSend) )
 	elseif operation == 'read' then
 		local buffer = socket:Read(clientfd)
 

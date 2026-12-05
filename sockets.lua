@@ -1,10 +1,18 @@
 ---@class hook
 local hook = require('hooks')
 
+require 'malloc'
+
 local stringBuffer = require('string.buffer')
 
+---@alias DISCONNECT_REASON
+---| "hangup" # Timeout, hangup
+---| "closed" # Closed by peer
+---| "error" # There was an error in socket
+---| "kicked" # Kicked by socket (eg SendQueue too long, or etc.)
+
 ---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT, canSend : boolean) : boolean?, boolean?)
----@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT))
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT, reason : DISCONNECT_REASON))
 hook.Add = hook.Add
 
 ---@alias SOCKET_DOMAIN
@@ -71,8 +79,6 @@ hook.Add = hook.Add
 ---@field recv fun(sockfd : INT, buff : POINTER, size : INT, flags : INT) : INT
 ---@field send fun(sockfd : INT, buff : POINTER, size : INT, flags : INT) : INT
 ---@field poll fun(fds : pollfd[], nfds : INT, timeout : INT) : INT
----@field malloc fun(size : INT) : POINTER
----@field free fun(p : POINTER)
 
 local ffi = require 'ffi'
 
@@ -132,9 +138,6 @@ ffi.cdef([[
 	size_t recv(int sockfd, void* buf, size_t size, int flags);
 	size_t send(int sockfd, void* buf, size_t size, int flags);
 	int poll(struct pollfd *fds, unsigned long int nfds, int timeout);
-
-	void *malloc(size_t size);
-    void free(void* p);
 ]])
 
 local POLLIN = 0x001
@@ -316,13 +319,18 @@ end
 
 ---Force clean connection
 ---@param csock INT
-function SOCKET:ForceCloseClientSocket(csock)
+---@param dontRunHook boolean?
+function SOCKET:ForceCloseClientSocket(csock, dontRunHook)
 	for i = 0, self.pollsize do
 		local pollfd = self.pollfds[i]
 		if pollfd.fd == csock then
 			self:RemoveFromPoll(i)
 			break
 		end
+	end
+
+	if not dontRunHook then
+		hook.Run(self, 'disconnect', csock, 'kicked')
 	end
 
 	self:CleanSendQueue(csock)
@@ -360,7 +368,7 @@ function SOCKET:Update()
 				if peeked < 0 then
 					error('Couldnt read from client socket for some reason')
 				elseif peeked == 0 then
-					hook.Run(self, 'disconnect', pollfd.fd)
+					hook.Run(self, 'disconnect', pollfd.fd, 'closed')
 
 					self:CleanSendQueue(pollfd.fd)
 					self:CloseClientSocket(pollfd.fd)
@@ -371,7 +379,7 @@ function SOCKET:Update()
 					local sent, close = hook.Run(self, "read", pollfd.fd, canSend)
 
 					if close then
-						hook.Run(self, 'disconnect', pollfd.fd)
+						hook.Run(self, 'disconnect', pollfd.fd, 'kicked')
 
 						self:CleanSendQueue(pollfd.fd)
 						self:CloseClientSocket(pollfd.fd)
@@ -388,7 +396,7 @@ function SOCKET:Update()
 			end
 
 			if bit.band(pollfd.revents --[[@as integer]], POLLHUP) ~= 0 then
-				hook.Run(self, 'disconnect', pollfd.fd)
+				hook.Run(self, 'disconnect', pollfd.fd, 'hangup')
 
 				self:CleanSendQueue(pollfd.fd)
 				self:CloseClientSocket(pollfd.fd)
@@ -531,10 +539,6 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 		return error('#LuaTCPSocket.send_queue > MAX_SEND_QUEUE overflow')
 	end
 
-	if length > MAX_SEND_QUEUE_BUFFER then
-		return error('send queue buffer > MAX_SEND_QUEUE_BUFFER')
-	end
-
 	for i = 0, self.send_queue_size - 1 do
 		local ssq = self.send_queue[i]
 
@@ -547,7 +551,11 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 			end
 
 			if leftLength + length > MAX_SEND_QUEUE_BUFFER then
-				return error('send queue buffer > MAX_SEND_QUEUE_BUFFER')
+				self:ClearSendQeueueBuffer(buffer, length)
+
+				hook.Run(self, 'disconnect', 'error')
+				self:ForceCloseClientSocket(csock, true)
+				return
 			end
 
 			local newBuffer = c.malloc(length + leftLength)
@@ -564,6 +572,14 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 
 			return
 		end
+	end
+
+	if length > MAX_SEND_QUEUE_BUFFER then
+		self:ClearSendQeueueBuffer(buffer, length)
+
+		hook.Run(self, 'disconnect', 'error')
+		self:ForceCloseClientSocket(csock, true)
+		return
 	end
 
 	self.send_queue[self.send_queue_size].buff = buffer
