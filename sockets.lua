@@ -147,7 +147,7 @@ local MAX_POLL_SIZE = 512            -- Basically max active sockets
 local MAX_SEND_QUEUE = MAX_POLL_SIZE -- Max queue for send data
 
 local DEFAULT_BUFF_SIZE = 2048
-local MAX_SEND_DATA_SIZE = 1024 * 512 -- 512kb
+local MAX_SEND_DATA_SIZE = -1 -- -1 = no limit
 
 local EAGAIN = 11
 local EWOULDBLOCK = EAGAIN
@@ -426,10 +426,24 @@ local ANCHOR = {}
 
 ---@param csock INT
 ---@param buffer string.buffer
-function SOCKET:Write(csock, buffer)
+---@param immediately boolean? # Should we try to immediately send data?
+function SOCKET:Write(csock, buffer, immediately)
 	local ref, length = buffer:ref()
 
-	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+	---MAX_SEND_DATA_SIZE < 0 means we dont need to check send queue since kernel will just throw EAGAIN/EWOULDBLOCK
+	if self.send_queue_size > 0 and not immediately and MAX_SEND_DATA_SIZE > 0 then
+		---Checking if we actually can send data
+		for i = 0, self.send_queue_size - 1 do
+			local ssq = self.send_queue[i]
+
+			if ssq.fd == csock then -- We cant send data out yet
+				self:AddToSendQueue(csock, ref, length, 0)
+				return
+			end
+		end
+	end
+
+	local sendLength = MAX_SEND_DATA_SIZE < 0 and length or length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
 	local bytesSent = self:Send(csock, ref, sendLength, 0)
 
 	if bytesSent < 0 then
@@ -455,8 +469,20 @@ end
 ---@param csock INT
 ---@param buffer POINTER
 ---@param length INT
-function SOCKET:WriteBuffer(csock, buffer, length)
-	local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+---@param immediately boolean?
+function SOCKET:WriteBuffer(csock, buffer, length, immediately)
+	if self.send_queue_size > 0 and not immediately and MAX_SEND_DATA_SIZE > 0 then
+		for i = 0, self.send_queue_size - 1 do
+			local ssq = self.send_queue[i]
+
+			if ssq.fd == csock then
+				self:AddToSendQueue(csock, buffer, length, 0)
+				return
+			end
+		end
+	end
+
+	local sendLength = MAX_SEND_DATA_SIZE < 0 and length or length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
 	local bytesSent = self:Send(csock, buffer, sendLength, 0)
 
 	if bytesSent < 0 then
@@ -478,7 +504,6 @@ function SOCKET:WriteBuffer(csock, buffer, length)
 end
 
 function SOCKET:ClearSendQeueueBuffer(buff, len)
-	print('Clear send qeueue buffer', debug.traceback())
 	for k in pairs(ANCHOR) do
 		local buff1, len1 = k:ref()
 
@@ -574,7 +599,8 @@ function SOCKET:SendQueueData(csock)
 				return error('ssq.size < ssq.sent')
 			end
 
-			local sendLength = length < MAX_SEND_DATA_SIZE and length or MAX_SEND_DATA_SIZE
+			local sendLength = MAX_SEND_DATA_SIZE < 0 and length or length < MAX_SEND_DATA_SIZE and length or
+				MAX_SEND_DATA_SIZE
 
 			local bytesSent = self:Send(csock, ssq.buff + ssq.sent, sendLength, 0)
 
