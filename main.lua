@@ -1,5 +1,6 @@
 local hook = require 'hooks'
 local Socket = require 'sockets'
+local DT = require 'datatypes'
 
 local socket = Socket()
 local ffi = require 'ffi'
@@ -11,26 +12,60 @@ socket:SetBlocking(false)
 local c = ffi.C
 
 hook.Add(socket, 'TestRead', function(operation, clientfd, reason)
-	if operation == "disconnect" then
-		print(string.format("Client disconnected (socket is %i), reason is %s", clientfd, reason))
-	elseif operation == 'read' then
-		local buffer = socket:ReadQueue(clientfd, 10) -- nil = not ready, false = socket closed by peer
+	if operation == 0 then
+		-- print(string.format("Client disconnected (socket is %i), reason is %s", clientfd, reason))
+	elseif operation == 1 then
+		local buffer = socket:Read(clientfd, 32) -- nil = not ready, false = socket closed by peer
 
-		if not buffer then return buffer == false end -- returning true will close the socket.
-
-		print('I got buffer of size', #buffer)
-		print(buffer)
-
-		socket:FinishReadQueue(buffer)
-		return false --Although you can use socket:ForceCloseClientSocket
+		if not buffer then return end      -- returning true will close the socket.
+		socket:Write(clientfd, buffer)
+		return false                       --Although you can use socket:ForceCloseClientSocket
 	end
 end)
 
 socket:InitPoll()
 
-while true do
-	socket:Update()
-	---Do data
-end
+socket:SetTimeout(1000 / 50)
+
+-- while true do
+-- 	socket:Update()
+-- 	---Do data
+-- end
 
 socket:Close()
+
+print('boolean', DT.encode.boolean(true), DT.encode.boolean(false))
+print('byte', DT.encode.byte(-10), DT.encode.byte(-129), DT.encode.byte(124), DT.encode.byte(130))
+print('unsigned byte', DT.encode.unsignedByte(-120), DT.encode.unsignedByte(-129), DT.encode.unsignedByte(124),
+	DT.encode.unsignedByte(150))
+print('short', DT.encode.short(100), DT.encode.short(-100), DT.encode.short(32760), DT.encode.short(-32760))
+print('unsigned short', DT.encode.unsignedShort(100), DT.encode.unsignedShort(-100), DT.encode.unsignedShort(65535),
+	DT.encode.unsignedShort(-65535))
+print('int', DT.encode.int(123), DT.encode.int(485))
+print('long', DT.encode.long(10LL), DT.encode.long(-10LL), DT.encode.long(-9223372036854775808LL))
+print('float', DT.encode.float(-1), DT.encode.float(1.000000000001), DT.encode.float(1), DT.encode.float(1.3))
+print('double', DT.encode.double(-1), DT.encode.double(1.000000000001), DT.encode.double(1), DT.encode.double(1.3))
+
+local function tobytes(buffer)
+	local str = buffer:tostring()
+
+	return string.byte(str, 1, #str)
+end
+
+print('VarInt (0)', tobytes(DT.encode.varInt(0)))
+print('VarInt (1)', tobytes(DT.encode.varInt(1)))
+print('VarInt (2)', tobytes(DT.encode.varInt(2)))
+print('VarInt (127)', tobytes(DT.encode.varInt(127)))
+print('VarInt (128)', tobytes(DT.encode.varInt(128)))
+print('VarInt (255)', tobytes(DT.encode.varInt(255)))
+print('VarInt (25565)', tobytes(DT.encode.varInt(25565)))
+print('VarInt (-1)', tobytes(DT.encode.varInt(-1)))
+print('VarInt (-2147483648)', tobytes(DT.encode.varInt(-2147483648)))
+
+print('VarLong (1)', tobytes(DT.encode.varLong(1ULL)))
+print('VarLong (128)', tobytes(DT.encode.varLong(128ULL)))
+print('VarLong (25565)', tobytes(DT.encode.varLong(25565ULL)))
+print('VarLong (-1)', tobytes(DT.encode.varLong(-1ULL)))
+print('VarLong (-2147483648)', tobytes(DT.encode.varLong(-2147483648ULL)))
+
+print('String (ILoveMinecraft!)', DT.encode.string('ILoveMinecraft'), tobytes(DT.encode.string('ILoveMinecraft')))

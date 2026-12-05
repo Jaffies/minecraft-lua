@@ -5,14 +5,18 @@ require 'malloc'
 
 local stringBuffer = require('string.buffer')
 
----@alias DISCONNECT_REASON
----| "hangup" # Timeout, hangup
----| "closed" # Closed by peer
----| "error" # There was an error in socket
----| "kicked" # Kicked by socket (eg SendQueue too long, or etc.)
+---@alias SOCKET_OPERATION
+---| 0 # disconnect
+---| 1 # read
 
----@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT) : boolean?)
----@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT, reason : DISCONNECT_REASON))
+---@alias DISCONNECT_REASON
+---| 0 # Timeout, hangup
+---| 1 # Closed by peer
+---| 2 # There was an error in socket
+---| 3 # Kicked by socket (eg SendQueue too long, or etc.)
+
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: 0, clientfd : INT) : boolean?)
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: 1, clientfd : INT, reason : DISCONNECT_REASON))
 hook.Add = hook.Add
 
 ---@alias SOCKET_DOMAIN
@@ -136,14 +140,15 @@ ffi.cdef([[
 	};
 
 	typedef struct {
+		struct pollfd pollfds[512];
+		struct ssq send_queue[512]; // senq_queue_size = pollfds_size
+		struct srq read_queue[512];
 		struct sockaddr_in* addr;
 		int sfd;
 		unsigned short pollsize;
 		unsigned short send_queue_size;
 		unsigned short read_queue_size;
-		struct pollfd pollfds[512];
-		struct ssq send_queue[512]; // senq_queue_size = pollfds_size
-		struct srq read_queue[512];
+		unsigned short timeout;
 	} LuaTCPSocket;
 
 	int setsockopt(int sockfd, int level, int optname, const void* optval, unsigned int optlen);
@@ -178,6 +183,8 @@ local EWOULDBLOCK = EAGAIN
 ---@class ffi.C : ffi.namespace*
 local c = ffi.C
 
+local bit = bit
+
 ---@class LuaTCPSocket : ffi.cdata*
 ---@field addr sockaddr_in?
 ---@field sfd INT
@@ -187,6 +194,7 @@ local c = ffi.C
 ---@field pollfds pollfd[]
 ---@field send_queue ssq[]
 ---@field read_queue srq[]
+---@field timeout INT
 local SOCKET = {}
 
 SOCKET.__new = function(type)
@@ -200,6 +208,7 @@ SOCKET.__new = function(type)
 	end
 
 	tcpSocket.sfd = sfd
+	tcpSocket.timeout = 0
 
 	if c.setsockopt(sfd, 1, 2, ffi.new('int[1]', { 1 }), ffi.sizeof('int') or 0) < 0 then
 		error(string.format('Error, could not set socket option `SO_REUSEADDR` for socket, errno is %i', ffi.errno()))
@@ -339,7 +348,7 @@ end
 
 ---Force clean connection
 ---@param csock INT
----@param customReason string?
+---@param customReason integer?
 function SOCKET:ForceCloseClientSocket(csock, customReason)
 	for i = 0, self.pollsize do
 		local pollfd = self.pollfds[i]
@@ -349,7 +358,7 @@ function SOCKET:ForceCloseClientSocket(csock, customReason)
 		end
 	end
 
-	hook.Run(self, 'disconnect', csock, customReason or 'kicked')
+	hook.Run(self, 0, csock, customReason or 3)
 
 	local rsq = self:GetReadQueue(csock)
 	if rsq then
@@ -361,12 +370,17 @@ function SOCKET:ForceCloseClientSocket(csock, customReason)
 	self:CloseClientSocket(csock)
 end
 
+---@param timeout INT
+function SOCKET:SetTimeout(timeout)
+	self.timeout = timeout
+end
+
 function SOCKET:Update()
 	if self.pollsize <= 0 then
 		return
 	end
 
-	local events = c.poll(self.pollfds, self.pollsize, 0)
+	local events = c.poll(self.pollfds, self.pollsize, self.timeout)
 
 	if events > 0 then
 		if bit.band(self.pollfds[0].revents, POLLIN) ~= 0 and self.pollsize + 1 < MAX_POLL_SIZE then
@@ -392,7 +406,7 @@ function SOCKET:Update()
 				if peeked < 0 then
 					error('Couldnt read from client socket for some reason')
 				elseif peeked == 0 then
-					hook.Run(self, 'disconnect', pollfd.fd, 'closed')
+					hook.Run(self, 0, pollfd.fd, 1)
 
 					self:CleanSendQueue(pollfd.fd)
 					local rsq = self:GetReadQueue(pollfd.fd)
@@ -411,10 +425,10 @@ function SOCKET:Update()
 						self:SendQueueData(pollfd.fd)
 					end
 
-					local close = hook.Run(self, "read", pollfd.fd)
+					local close = hook.Run(self, 1, pollfd.fd)
 
 					if close then
-						hook.Run(self, 'disconnect', pollfd.fd, 'kicked')
+						hook.Run(self, 0, pollfd.fd, 3)
 
 						self:CleanSendQueue(pollfd.fd)
 						local rsq = self:GetReadQueue(pollfd.fd)
@@ -433,7 +447,7 @@ function SOCKET:Update()
 			end
 
 			if bit.band(pollfd.revents --[[@as integer]], POLLHUP) ~= 0 then
-				hook.Run(self, 'disconnect', pollfd.fd, 'hangup')
+				hook.Run(self, 0, pollfd.fd, 0)
 
 				self:CleanSendQueue(pollfd.fd)
 				local rsq = self:GetReadQueue(pollfd.fd)
@@ -540,7 +554,7 @@ function SOCKET:ReadQueue(csock, length, close)
 		end
 	elseif bytesRead == 0 then --Actually it shouldnt be possible btw, but in that case we still try to do something
 		if close then
-			self:ForceCloseClientSocket(csock, 'closed')
+			self:ForceCloseClientSocket(csock, 1)
 		end
 
 		self:ClearReadQueueBuffer(rsq and rsq.buff or buffer)
@@ -740,7 +754,7 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 
 			if leftLength + length > MAX_SEND_QUEUE_BUFFER then
 				self:ClearSendQueueBuffer(buffer, length)
-				self:ForceCloseClientSocket(csock, 'error')
+				self:ForceCloseClientSocket(csock, 2)
 				return
 			end
 
@@ -763,7 +777,7 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 	if length > MAX_SEND_QUEUE_BUFFER then
 		self:ClearSendQueueBuffer(buffer, length)
 
-		self:ForceCloseClientSocket(csock, 'error')
+		self:ForceCloseClientSocket(csock, 2)
 		return
 	end
 
