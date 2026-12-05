@@ -516,6 +516,10 @@ function SOCKET:ReadQueue(csock, length, close)
 		end
 
 		buffer = rsq.buff + rsq.got
+
+		if rsq.size ~= length then
+			return error('rsq.size != length')
+		end
 	end
 
 	buffer = buffer or c.malloc(length or DEFAULT_BUFF_SIZE)
