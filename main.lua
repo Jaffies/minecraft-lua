@@ -18,7 +18,6 @@ hook.Add(socket, 'TestRead', function(operation, clientfd, reason)
 
 		if not buffer then return buffer == false end -- returning true will close the socket.
 
-		local str = buffer:tostring()
 		print('I got buffer of size', #buffer)
 		print(buffer)
 

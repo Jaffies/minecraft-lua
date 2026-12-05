@@ -351,6 +351,12 @@ function SOCKET:ForceCloseClientSocket(csock, customReason)
 
 	hook.Run(self, 'disconnect', csock, customReason or 'kicked')
 
+	local rsq = self:GetReadQueue(csock)
+	if rsq then
+		self:ClearReadQueueBuffer(rsq.buff)
+	end
+
+	self:ClearReadQueue(csock)
 	self:CleanSendQueue(csock)
 	self:CloseClientSocket(csock)
 end
@@ -389,7 +395,14 @@ function SOCKET:Update()
 					hook.Run(self, 'disconnect', pollfd.fd, 'closed')
 
 					self:CleanSendQueue(pollfd.fd)
+					local rsq = self:GetReadQueue(pollfd.fd)
+					if rsq then
+						self:ClearReadQueueBuffer(rsq.buff)
+					end
+
+					self:ClearReadQueue(pollfd.fd)
 					self:CloseClientSocket(pollfd.fd)
+
 					self:RemoveFromPoll(i)
 
 					goto next
@@ -404,6 +417,12 @@ function SOCKET:Update()
 						hook.Run(self, 'disconnect', pollfd.fd, 'kicked')
 
 						self:CleanSendQueue(pollfd.fd)
+						local rsq = self:GetReadQueue(pollfd.fd)
+						if rsq then
+							self:ClearReadQueueBuffer(rsq.buff)
+						end
+
+						self:ClearReadQueue(pollfd.fd)
 						self:CloseClientSocket(pollfd.fd)
 						self:RemoveFromPoll(i)
 						goto next
@@ -417,6 +436,12 @@ function SOCKET:Update()
 				hook.Run(self, 'disconnect', pollfd.fd, 'hangup')
 
 				self:CleanSendQueue(pollfd.fd)
+				local rsq = self:GetReadQueue(pollfd.fd)
+				if rsq then
+					self:ClearReadQueueBuffer(rsq.buff)
+				end
+
+				self:ClearReadQueue(pollfd.fd)
 				self:CloseClientSocket(pollfd.fd)
 				self:RemoveFromPoll(i)
 
@@ -497,7 +522,7 @@ function SOCKET:ReadQueue(csock, length, close)
 	---@cast buffer POINTER
 
 	local readLength = MAX_READ_DATA_SIZE < 0 and leftLength or leftLength < MAX_READ_DATA_SIZE and leftLength or
-	MAX_READ_DATA_SIZE
+		MAX_READ_DATA_SIZE
 	local bytesRead = self:Recv(csock, buffer, readLength, 0)
 
 	if bytesRead < 0 then
@@ -509,7 +534,7 @@ function SOCKET:ReadQueue(csock, length, close)
 		if not rsq then --if we already have rsq, then we shouldnt do anything basically?
 			self:AddToReadQueue(csock, buffer, leftLength, 0)
 		end
-	elseif bytesRead == 0 then
+	elseif bytesRead == 0 then --Actually it shouldnt be possible btw, but in that case we still try to do something
 		if close then
 			self:ForceCloseClientSocket(csock, 'closed')
 		end
