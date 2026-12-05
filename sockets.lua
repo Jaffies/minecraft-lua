@@ -64,6 +64,12 @@ hook.Add = hook.Add
 ---@field sent INT
 ---@field buff POINTER
 
+---@class srq : ffi.cdata*
+---@field fd INT
+---@field size INT
+---@field got INT
+---@field buff POINTER
+
 ---@class ffi.C
 ---@field socket fun(domain: SOCKET_DOMAIN, type : SOCKET_TYPE, protocol : INT) : INT
 ---@field close fun(fd : INT) : INT
@@ -122,13 +128,22 @@ ffi.cdef([[
 		unsigned int size; // 4 bytes
 	};
 
+	struct srq { // Socket read queue
+		unsigned char* buff; // 8 bytes
+		int fd; // 4 bytes;
+		unsigned int got; // 4 bytes
+		unsigned int size; // 4 bytes
+	};
+
 	typedef struct {
 		struct sockaddr_in* addr;
 		int sfd;
 		unsigned short pollsize;
 		unsigned short send_queue_size;
+		unsigned short read_queue_size;
 		struct pollfd pollfds[512];
 		struct ssq send_queue[512]; // senq_queue_size = pollfds_size
+		struct srq read_queue[512];
 	} LuaTCPSocket;
 
 	int setsockopt(int sockfd, int level, int optname, const void* optval, unsigned int optlen);
@@ -150,9 +165,12 @@ local MAX_POLL_SIZE = 512            -- Basically max active sockets
 local MAX_SEND_QUEUE = MAX_POLL_SIZE -- Max queue for send data
 
 local DEFAULT_BUFF_SIZE = 2048
-local MAX_SEND_DATA_SIZE = -1            -- -1 = no limit
+local MAX_SEND_DATA_SIZE = -1             -- -1 = no limit
 
-local MAX_SEND_QUEUE_BUFFER = 128 * 1024 -- 128 kb per active socket
+local MAX_SEND_QUEUE_BUFFER = 128 * 1024  -- 128 kb per active socket
+
+local MAX_READ_QUEUE_SIZE = MAX_POLL_SIZE -- Same for SendQueue
+local MAX_READ_DATA_SIZE = -1             -- -1 = no limit
 
 local EAGAIN = 11
 local EWOULDBLOCK = EAGAIN
@@ -165,8 +183,10 @@ local c = ffi.C
 ---@field sfd INT
 ---@field pollsize INT
 ---@field send_queue_size INT
+---@field read_queue_size INT
 ---@field pollfds pollfd[]
 ---@field send_queue ssq[]
+---@field read_queue srq[]
 local SOCKET = {}
 
 SOCKET.__new = function(type)
@@ -319,8 +339,8 @@ end
 
 ---Force clean connection
 ---@param csock INT
----@param dontRunHook boolean?
-function SOCKET:ForceCloseClientSocket(csock, dontRunHook)
+---@param customReason string?
+function SOCKET:ForceCloseClientSocket(csock, customReason)
 	for i = 0, self.pollsize do
 		local pollfd = self.pollfds[i]
 		if pollfd.fd == csock then
@@ -329,9 +349,7 @@ function SOCKET:ForceCloseClientSocket(csock, dontRunHook)
 		end
 	end
 
-	if not dontRunHook then
-		hook.Run(self, 'disconnect', csock, 'kicked')
-	end
+	hook.Run(self, 'disconnect', csock, customReason or 'kicked')
 
 	self:CleanSendQueue(csock)
 	self:CloseClientSocket(csock)
@@ -413,10 +431,11 @@ function SOCKET:Update()
 end
 
 ---@param csock INT
-function SOCKET:Read(csock)
+---@param length INT?
+function SOCKET:Read(csock, length)
 	local buffer = stringBuffer.new()
 
-	local ref, len = buffer:reserve(DEFAULT_BUFF_SIZE)
+	local ref, len = buffer:reserve(length --[[@as integer]] or DEFAULT_BUFF_SIZE)
 
 	local bytesRead = self:Recv(csock, ref, len, 0)
 
@@ -426,13 +445,154 @@ function SOCKET:Read(csock)
 
 	if bytesRead > 0 and bytesRead <= len then
 		buffer:commit(tonumber(bytesRead) or 0)
-		return buffer
+		return buffer, bytesRead
+	end
+end
+
+---@param csock INT
+---@param length INT?
+function SOCKET:Peek(csock, length)
+	local buffer = stringBuffer.new()
+
+	local ref, len = buffer:reserve(length --[[@as integer]] or DEFAULT_BUFF_SIZE)
+
+	local bytesRead = self:Recv(csock, ref, len, MSG_PEEK)
+
+	if bytesRead < 0 then
+		return error(string.format('Couldnt read socket, errno is %i', ffi.errno()))
+	end
+
+	if bytesRead > 0 and bytesRead <= len then
+		buffer:commit(tonumber(bytesRead) or 0)
+		return buffer, bytesRead
 	end
 end
 
 ---To keep lua ffi buffers from GC
 ---@type table<string.buffer, true>
-local ANCHOR = {}
+local SEND_ANCHOR = {}
+
+---Unlike Peek/Read, it will send buffer to read query and try read everything
+---If there is active ReadQueue and you try to use SOCKET:Read, then it will corrupt ReadQueue.
+---@param csock INT
+---@param length INT?
+---@param close boolean?
+---@return string.buffer | false | nil #If we succeded, then we get string buffer. If we dont - we get nil. If we get false - socket is closed by remote peer.
+function SOCKET:ReadQueue(csock, length, close)
+	local rsq = self:GetReadQueue(csock)
+
+	local buffer
+	local leftLength = length or DEFAULT_BUFF_SIZE
+	if rsq then
+		leftLength = rsq.size - rsq.got
+
+		if leftLength < 0 then
+			return error('rsq.size < rsq.got')
+		end
+
+		buffer = rsq.buff + rsq.got
+	end
+
+	buffer = buffer or c.malloc(length or DEFAULT_BUFF_SIZE)
+	---@cast buffer POINTER
+
+	local readLength = MAX_READ_DATA_SIZE < 0 and leftLength or leftLength < MAX_READ_DATA_SIZE and leftLength or
+	MAX_READ_DATA_SIZE
+	local bytesRead = self:Recv(csock, buffer, readLength, 0)
+
+	if bytesRead < 0 then
+		local errno = ffi.errno()
+		if errno ~= EAGAIN and errno ~= EWOULDBLOCK then
+			return error(string.format('Couldnt ReadQueue from socket, errno is %i', errno))
+		end
+
+		if not rsq then --if we already have rsq, then we shouldnt do anything basically?
+			self:AddToReadQueue(csock, buffer, leftLength, 0)
+		end
+	elseif bytesRead == 0 then
+		if close then
+			self:ForceCloseClientSocket(csock, 'closed')
+		end
+
+		self:ClearReadQueueBuffer(rsq and rsq.buff or buffer)
+
+		return false
+	elseif bytesRead == leftLength then
+		if rsq then
+			self:ClearReadQueue(csock)
+		end
+
+		---@diagnostic disable-next-line: param-type-mismatch
+		return stringBuffer.new():set(rsq and rsq.buff or buffer, length)
+	else
+		if not rsq then
+			self:AddToReadQueue(csock, buffer, leftLength, 0)
+
+			rsq = self.read_queue[self.read_queue_size - 1]
+		end
+
+		rsq.got = rsq.got + bytesRead
+	end
+end
+
+---@param csock INT
+function SOCKET:GetReadQueue(csock)
+	for i = 0, self.read_queue_size - 1 do
+		local rsq = self.read_queue[i]
+
+		if rsq.fd == csock then
+			return rsq
+		end
+	end
+end
+
+---@param csock INT
+---@param buffer POINTER
+---@param length INT
+---@param got INT
+function SOCKET:AddToReadQueue(csock, buffer, length, got)
+	if self.read_queue_size + 1 >= MAX_READ_QUEUE_SIZE then
+		return error('read_queue_size > MAX_READ_QUEUE_SIZE')
+	end
+
+	local rsq = self.read_queue[self.read_queue_size]
+
+	rsq.buff = buffer
+	rsq.fd = csock
+	rsq.got = got
+	rsq.size = length
+
+	self.read_queue_size = self.read_queue_size + 1
+end
+
+---@param csock INT
+function SOCKET:ClearReadQueue(csock)
+	for i = 0, self.read_queue_size - 1 do
+		local rsq = self.read_queue[i]
+		if rsq.fd == csock then
+			self:RemoveFromReadQueue(i)
+		end
+	end
+end
+
+---@param buff POINTER
+function SOCKET:ClearReadQueueBuffer(buff)
+	c.free(buff)
+end
+
+---@param buff string.buffer
+function SOCKET:FinishReadQueue(buff)
+	c.free((buff:ref()))
+end
+
+---@param id INT
+function SOCKET:RemoveFromReadQueue(id, dontClear)
+	-- Its cleared via SOCKET:ReadQueryFinish(csock), not for SOCKET:ClearReadQuery()
+	-- self:ClearReadQueueBuffer(self.read_queue[id].buff)
+
+	self.read_queue_size = self.read_queue_size - 1
+	self.read_queue[id] = self.read_queue[self.read_queue_size]
+end
 
 ---@param csock INT
 ---@param buffer string.buffer
@@ -470,7 +630,7 @@ function SOCKET:Write(csock, buffer, immediately)
 	end
 
 	if length > bytesSent then
-		ANCHOR[buffer] = true -- Dont delete it GC I BEG U
+		SEND_ANCHOR[buffer] = true -- Dont delete it GC I BEG U
 		self:AddToSendQueue(csock, ref, length, bytesSent)
 	end
 end
@@ -515,12 +675,12 @@ function SOCKET:WriteBuffer(csock, buffer, length, immediately)
 	end
 end
 
-function SOCKET:ClearSendQeueueBuffer(buff, len)
-	for k in pairs(ANCHOR) do
+function SOCKET:ClearSendQueueBuffer(buff, len)
+	for k in pairs(SEND_ANCHOR) do
 		local buff1, len1 = k:ref()
 
 		if buff == buff1 and len == len1 then
-			ANCHOR[k] = nil
+			SEND_ANCHOR[k] = nil
 			return
 		end
 	end
@@ -534,7 +694,7 @@ end
 ---@param length INT
 ---@param bytesSent INT
 function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
-	if self.send_queue_size + 1 > MAX_SEND_QUEUE then
+	if self.send_queue_size + 1 >= MAX_SEND_QUEUE then
 		return error('#LuaTCPSocket.send_queue > MAX_SEND_QUEUE overflow')
 	end
 
@@ -550,10 +710,8 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 			end
 
 			if leftLength + length > MAX_SEND_QUEUE_BUFFER then
-				self:ClearSendQeueueBuffer(buffer, length)
-
-				hook.Run(self, 'disconnect', 'error')
-				self:ForceCloseClientSocket(csock, true)
+				self:ClearSendQueueBuffer(buffer, length)
+				self:ForceCloseClientSocket(csock, 'error')
 				return
 			end
 
@@ -562,8 +720,8 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 			ffi.copy(newBuffer, ssq.buff + ssq.sent, leftLength)
 			ffi.copy(ffi.cast('char *', newBuffer) + leftLength, buffer, length --[[@as integer]])
 
-			self:ClearSendQeueueBuffer(buffer, length)
-			self:ClearSendQeueueBuffer(ssq.buff, ssq.size)
+			self:ClearSendQueueBuffer(buffer, length)
+			self:ClearSendQueueBuffer(ssq.buff, ssq.size)
 
 			ssq.buff = newBuffer
 			ssq.sent = 0
@@ -574,10 +732,9 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 	end
 
 	if length > MAX_SEND_QUEUE_BUFFER then
-		self:ClearSendQeueueBuffer(buffer, length)
+		self:ClearSendQueueBuffer(buffer, length)
 
-		hook.Run(self, 'disconnect', 'error')
-		self:ForceCloseClientSocket(csock, true)
+		self:ForceCloseClientSocket(csock, 'error')
 		return
 	end
 
@@ -605,15 +762,10 @@ end
 function SOCKET:RemoveFromSendQueue(id)
 	local buff, len = self.send_queue[id].buff, self.send_queue[id].size
 
-	self:ClearSendQeueueBuffer(buff, len)
+	self:ClearSendQueueBuffer(buff, len)
 
 	self.send_queue_size = self.send_queue_size - 1
 	self.send_queue[id] = self.send_queue[self.send_queue_size]
-
-	self.send_queue[self.send_queue_size].buff = nil
-	self.send_queue[self.send_queue_size].fd = 0
-	self.send_queue[self.send_queue_size].sent = 0
-	self.send_queue[self.send_queue_size].size = 0
 end
 
 ---@param csock INT
@@ -652,11 +804,11 @@ end
 
 function SOCKET:Debug()
 	local i = 0
-	for _ in pairs(ANCHOR) do
+	for _ in pairs(SEND_ANCHOR) do
 		i = i + 1
 	end
 
-	print('String buffers in ANCHOR:', i)
+	print('String buffers in SEND_ANCHOR:', i)
 end
 
 ---@type fun() : LuaTCPSocket
