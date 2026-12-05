@@ -440,8 +440,7 @@ local ANCHOR = {}
 function SOCKET:Write(csock, buffer, immediately)
 	local ref, length = buffer:ref()
 
-	---MAX_SEND_DATA_SIZE < 0 means we dont need to check send queue since kernel will just throw EAGAIN/EWOULDBLOCK
-	if self.send_queue_size > 0 and not immediately and MAX_SEND_DATA_SIZE > 0 then
+	if self.send_queue_size > 0 and not immediately then
 		---Checking if we actually can send data
 		for i = 0, self.send_queue_size - 1 do
 			local ssq = self.send_queue[i]
@@ -483,7 +482,7 @@ end
 ---@param length INT
 ---@param immediately boolean?
 function SOCKET:WriteBuffer(csock, buffer, length, immediately)
-	if self.send_queue_size > 0 and not immediately and MAX_SEND_DATA_SIZE > 0 then
+	if self.send_queue_size > 0 and not immediately then
 		for i = 0, self.send_queue_size - 1 do
 			local ssq = self.send_queue[i]
 
