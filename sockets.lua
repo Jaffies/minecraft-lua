@@ -438,6 +438,8 @@ function SOCKET:Write(csock, buffer, immediately)
 
 			if ssq.fd == csock then -- We cant send data out yet
 				self:AddToSendQueue(csock, ref, length, 0)
+
+				self:SendQueueData(csock) -- Since we cant send data, then we just send the queue
 				return
 			end
 		end
@@ -477,6 +479,7 @@ function SOCKET:WriteBuffer(csock, buffer, length, immediately)
 
 			if ssq.fd == csock then
 				self:AddToSendQueue(csock, buffer, length, 0)
+				self:SendQueueData(csock)
 				return
 			end
 		end
@@ -607,7 +610,12 @@ function SOCKET:SendQueueData(csock)
 			if length == bytesSent then
 				self:RemoveFromSendQueue(i)
 			elseif bytesSent < 0 then
-				error('Could not send data from SendQueueData')
+				local errno = ffi.errno()
+
+				if errno ~= EAGAIN and errno ~= EWOULDBLOCK then
+					---Then we have to try to send it later
+					error('Could not send data from SendQueueData')
+				end
 			else
 				ssq.sent = ssq.sent + bytesSent
 			end
