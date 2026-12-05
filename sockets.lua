@@ -147,7 +147,9 @@ local MAX_POLL_SIZE = 512            -- Basically max active sockets
 local MAX_SEND_QUEUE = MAX_POLL_SIZE -- Max queue for send data
 
 local DEFAULT_BUFF_SIZE = 2048
-local MAX_SEND_DATA_SIZE = -1 -- -1 = no limit
+local MAX_SEND_DATA_SIZE = -1            -- -1 = no limit
+
+local MAX_SEND_QUEUE_BUFFER = 128 * 1024 -- 128 kb per active socket
 
 local EAGAIN = 11
 local EWOULDBLOCK = EAGAIN
@@ -529,6 +531,10 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 		return error('#LuaTCPSocket.send_queue > MAX_SEND_QUEUE overflow')
 	end
 
+	if length > MAX_SEND_QUEUE_BUFFER then
+		return error('send queue buffer > MAX_SEND_QUEUE_BUFFER')
+	end
+
 	for i = 0, self.send_queue_size - 1 do
 		local ssq = self.send_queue[i]
 
@@ -538,6 +544,10 @@ function SOCKET:AddToSendQueue(csock, buffer, length, bytesSent)
 
 			if leftLength < 0 then
 				return error('ssq.size < ssq.sent')
+			end
+
+			if leftLength + length > MAX_SEND_QUEUE_BUFFER then
+				return error('send queue buffer > MAX_SEND_QUEUE_BUFFER')
 			end
 
 			local newBuffer = c.malloc(length + leftLength)
