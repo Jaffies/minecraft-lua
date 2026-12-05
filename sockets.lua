@@ -11,7 +11,7 @@ local stringBuffer = require('string.buffer')
 ---| "error" # There was an error in socket
 ---| "kicked" # Kicked by socket (eg SendQueue too long, or etc.)
 
----@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT, canSend : boolean) : boolean?, boolean?)
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "read", clientfd : INT) : boolean?)
 ---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: "disconnect", clientfd : INT, reason : DISCONNECT_REASON))
 hook.Add = hook.Add
 
@@ -376,7 +376,11 @@ function SOCKET:Update()
 
 					goto next
 				else
-					local sent, close = hook.Run(self, "read", pollfd.fd, canSend)
+					if canSend then
+						self:SendQueueData(pollfd.fd)
+					end
+
+					local close = hook.Run(self, "read", pollfd.fd)
 
 					if close then
 						hook.Run(self, 'disconnect', pollfd.fd, 'kicked')
@@ -385,10 +389,6 @@ function SOCKET:Update()
 						self:CloseClientSocket(pollfd.fd)
 						self:RemoveFromPoll(i)
 						goto next
-					end
-
-					if not sent and canSend then
-						self:SendQueueData(pollfd.fd)
 					end
 				end
 			elseif canSend then
@@ -648,6 +648,15 @@ function SOCKET:SendQueueData(csock)
 			return
 		end
 	end
+end
+
+function SOCKET:Debug()
+	local i = 0
+	for _ in pairs(ANCHOR) do
+		i = i + 1
+	end
+
+	print('String buffers in ANCHOR:', i)
 end
 
 ---@type fun() : LuaTCPSocket
