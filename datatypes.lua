@@ -155,7 +155,7 @@ function encode.varLong(long)
 	local length = math.ceil(math.max(64 - c.stdc_leading_zeros_ul(long), 1) / 7)
 
 	local buff = stringBuffer.new()
-	local ref = buff:reserve(10)
+	local ref = buff:reserve(length)
 
 	for i = 0, length - 2 do
 		ref[i] = bit.bor(bit.band(long --[[@as integer]], 0x7fLL), 0x80LL)
@@ -234,14 +234,10 @@ function decode.double(double)
 	return ffi.cast('double* ', uint64)[0]
 end
 
-local string = string
-
-local function isstring(str) return getmetatable(str) == string end
-
 ---@param buffer string.buffer | string
 ---@param skip boolean?
 function decode.varInt(buffer, skip)
-	if isstring(buffer) then
+	if not buffer.ref then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
 		buffer = newBuffer
@@ -272,7 +268,7 @@ end
 ---@param buffer string.buffer | string
 ---@param skip boolean?
 function decode.varLong(buffer, skip)
-	if isstring(buffer) then
+	if not buffer.ref then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
 		buffer = newBuffer
@@ -303,7 +299,7 @@ end
 ---@param buffer string.buffer | string
 ---@param skip boolean?
 function decode.string(buffer, skip)
-	if isstring(buffer) then
+	if not buffer.ref then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
 		buffer = newBuffer
@@ -325,7 +321,7 @@ end
 ---@param buffer string.buffer | string
 ---@param skip boolean?
 function decode.stringAsBuffer(buffer, skip)
-	if isstring(buffer) then
+	if not buffer.ref then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
 		buffer = newBuffer
