@@ -171,7 +171,6 @@ end
 
 ---@param buffer string.buffer | string
 function encode.string(buffer)
-	print('buffer is', buffer, 'length is', #buffer)
 	local newBuffer = encode.varInt(#buffer)
 	newBuffer:put(buffer)
 
