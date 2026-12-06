@@ -301,7 +301,8 @@ function decode.varLong(buffer, skip)
 end
 
 ---@param buffer string.buffer | string
-function decode.string(buffer)
+---@param skip boolean?
+function decode.string(buffer, skip)
 	if isstring(buffer) then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
@@ -309,8 +310,11 @@ function decode.string(buffer)
 	end
 
 	---@cast buffer string.buffer
-	local newBuffer = stringBuffer.new()
-	newBuffer:set(buffer:ref())
+	if not skip then
+		local newBuffer = stringBuffer.new()
+		newBuffer:set(buffer:ref())
+		buffer = newBuffer
+	end
 
 	local length = decode.varInt(buffer, true)
 
@@ -319,7 +323,8 @@ end
 
 ---In case we want C buffer, not lua string (Creating lua string is heavy)
 ---@param buffer string.buffer | string
-function decode.stringAsBuffer(buffer)
+---@param skip boolean?
+function decode.stringAsBuffer(buffer, skip)
 	if isstring(buffer) then
 		local newBuffer = stringBuffer.new()
 		newBuffer:set(buffer)
@@ -327,12 +332,16 @@ function decode.stringAsBuffer(buffer)
 	end
 
 	---@cast buffer string.buffer
-	local newBuffer = stringBuffer.new()
-	newBuffer:set(buffer:ref())
+	if not skip then
+		local newBuffer = stringBuffer.new()
+		newBuffer:set(buffer:ref())
+		buffer = newBuffer
+	end
 
-	local length = decode.varInt(newBuffer, true)
+	local length = decode.varInt(buffer, true)
 
-	local ref = newBuffer:ref()
+	local ref = buffer:ref()
+	buffer:skip(length)
 
 	local retBuffer = ffi.new('char[?]', length)
 	ffi.copy(retBuffer, ref, length)
