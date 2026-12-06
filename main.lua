@@ -71,7 +71,7 @@ print('VarLong (-2147483648)', tobytes(DT.encode.varLong(-2147483648LL)))
 
 print('String (ILoveMinecraft!)', DT.encode.string('ILoveMinecraft'), tobytes(DT.encode.string('ILoveMinecraft')))
 
-print('====ENCODE====')
+print('====DECODE====')
 print('boolean', DT.decode.boolean(DT.encode.boolean(false)), DT.decode.boolean(DT.encode.boolean(true)))
 print('byte', DT.decode.byte(DT.encode.byte(12)), DT.decode.byte(DT.encode.byte(-40)))
 print('unsigned byte', DT.decode.unsignedByte(DT.encode.unsignedByte(240)),
