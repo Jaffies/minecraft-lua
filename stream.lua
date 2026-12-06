@@ -11,8 +11,12 @@ STREAM.__index = {}
 
 ---@param len integer
 function STREAM:Read(len)
-	local ref = self.buffer:ref()
+	local ref, length = self.buffer:ref()
 	self.buffer:skip(len)
+
+	if length < len then
+		return error('STREAM:Read out of bound')
+	end
 
 	return ref
 end
