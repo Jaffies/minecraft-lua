@@ -17,6 +17,7 @@ local stringBuffer = require('string.buffer')
 
 ---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: 0, clientfd : INT) : boolean?)
 ---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: 1, clientfd : INT, reason : DISCONNECT_REASON))
+---@overload fun(obj : LuaTCPSocket, name : string, func : fun(operation: 2, clientfd : INT) : boolean?)
 hook.Add = hook.Add
 
 ---@alias SOCKET_DOMAIN
@@ -83,7 +84,6 @@ hook.Add = hook.Add
 ---@field bind fun(socket : INT, address : sockaddr, address_len : INT) : INT
 ---@field listen fun(socket : INT, backlog : INT) : INT
 ---@field setsockopt fun(sockfd : INT, level : LEVELS, optname : OPTNAMES, optval : POINTER, optlen : INT)
----@field epoll_create fun(size : INT) : INT
 ---@field fcntl fun(fd : INT, op : FCNTL_OPTION, ...) : INT
 ---@field accept fun(sock : INT, sockaddr : POINTER, socklen : INT)
 ---@field recv fun(sockfd : INT, buff : POINTER, size : INT, flags : INT) : INT
@@ -386,8 +386,15 @@ function SOCKET:Update()
 		if bit.band(self.pollfds[0].revents, POLLIN) ~= 0 and self.pollsize + 1 < MAX_POLL_SIZE then
 			local csock = self:Accept()
 
+
 			if csock > 0 then
-				self:AddToPoll(csock)
+				local cantAccept = hook.Run(self, 2, csock)
+
+				if cantAccept then
+					self:CloseClientSocket(csock)
+				else
+					self:AddToPoll(csock)
+				end
 			end
 		end
 

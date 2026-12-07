@@ -4,17 +4,20 @@ local dt = require 'datatypes'
 
 local decode = dt.decode
 local encode = dt.encode
----@class ReadStream
+
+---@class Stream
 ---@field buffer string.buffer
 local STREAM = {}
 STREAM.__index = {}
 
 ---@param len integer
+---@return ffi.cdata*
 function STREAM:Read(len)
 	local ref, length = self.buffer:ref()
 	self.buffer:skip(len)
 
 	if length < len then
+		---@diagnostic disable-next-line: return-type-mismatch
 		return error('STREAM:Read out of bound')
 	end
 
@@ -31,6 +34,11 @@ end
 ---@param data string.buffer | string
 function STREAM:Put(data)
 	self.buffer:put(data)
+end
+
+---@param len integer
+function STREAM:Get(len)
+	return self.buffer:get(len)
 end
 
 ---@param buff POINTER
@@ -114,7 +122,7 @@ function STREAM:WriteBool(bool)
 	self:Commit(1)
 end
 
----@param byte integer
+---@param byte INT
 function STREAM:WriteByte(byte)
 	local ref = self:Reserve(1)
 
@@ -123,7 +131,7 @@ function STREAM:WriteByte(byte)
 	self:Commit(1)
 end
 
----@param byte integer
+---@param byte INT
 function STREAM:WriteUnsignedByte(byte)
 	local ref = self:Reserve(1)
 
@@ -132,7 +140,7 @@ function STREAM:WriteUnsignedByte(byte)
 	self:Commit(1)
 end
 
----@param short integer
+---@param short INT
 function STREAM:WriteShort(short)
 	local ref = self:Reserve(2)
 
@@ -141,7 +149,7 @@ function STREAM:WriteShort(short)
 	self:Commit(2)
 end
 
----@param short integer
+---@param short INT
 function STREAM:WriteUnsignedShort(short)
 	local ref = self:Reserve(2)
 
@@ -150,7 +158,7 @@ function STREAM:WriteUnsignedShort(short)
 	self:Commit(2)
 end
 
----@param int integer
+---@param int INT
 function STREAM:WriteInt(int)
 	local ref = self:Reserve(4)
 
@@ -159,7 +167,7 @@ function STREAM:WriteInt(int)
 	self:Commit(4)
 end
 
----@param long integer
+---@param long ffi.cdata*
 function STREAM:WriteLong(long)
 	local ref = self:Reserve(8)
 
@@ -168,11 +176,11 @@ function STREAM:WriteLong(long)
 	self:Commit(8)
 end
 
----@param float number
+---@param float INT
 function STREAM:WriteFloat(float)
 	local ref = self:Reserve(4)
 
-	ffi.cast('uint32_t*', ref)[0] = encode.float(float)
+	ffi.cast('uint32_t*', ref)[0] = encode.float(float --[[@as number]])
 
 	self:Commit(4)
 end
@@ -207,6 +215,7 @@ function STREAM:WriteString(str)
 end
 
 ---@param buffer string.buffer
+---@return Stream
 function Stream(buffer)
 	return setmetatable({
 		buffer = buffer
