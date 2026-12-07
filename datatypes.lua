@@ -101,7 +101,7 @@ end
 ---@return ffi.cdata*
 encode.long = le and byteSwap64 or function(x) return x --[[@as ffi.cdata*]] end
 
----@param float number
+---@param float FLOAT
 ---@return integer
 function encode.float(float)
 	local float32 = ffi.new('float[1]', float)
@@ -109,7 +109,7 @@ function encode.float(float)
 	return c.htonl(ffi.cast('uint32_t*', float32)[0])
 end
 
----@param double number
+---@param double FLOAT
 ---@return ffi.cdata*
 function encode.double(double)
 	local int64 = ffi.new('uint64_t[1]')
@@ -343,5 +343,7 @@ function decode.stringAsBuffer(buffer, skip)
 	ffi.copy(retBuffer, ref, length)
 	return retBuffer
 end
+
+decode.identifier = decode.string
 
 return DT
