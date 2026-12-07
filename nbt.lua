@@ -41,12 +41,6 @@ ffi.cdef([[
 		uint8_t length;
 	};
 
-	struct nbt_list {
-		char* data;
-		int32_t length;
-		uint8_t type;
-	};
-
 	struct nbt_intarray {
 		int32_t* data;
 		int32_t length;
@@ -269,12 +263,11 @@ NBT_STRING.Free = NBT_BYTEARRAY.Free
 local String = ffi.metatype('struct nbt_string', NBT_STRING)
 
 ---@class NBT_LIST
----@field data POINTER
+---@field data NamedTag[]
 ---@field length INT
 ---@field type INT
 local NBT_LIST = {}
 NBT_LIST.__index = NBT_LIST
-NBT_LIST.__new = NBT_BYTEARRAY.__new
 NBT_LIST.id = 9
 
 ---@param stream Stream
@@ -282,7 +275,10 @@ function NBT_LIST:Encode(stream)
 	stream:WriteUnsignedByte(self.length < 0 and 1 or self.type)
 	stream:WriteInt(self.length)
 
-	stream:WriteBuffer(self.data, self.length --[[@as integer]])
+	for i = 0, self.length - 1 do
+		local tag = self.data[i]
+		tag:Encode(stream)
+	end
 end
 
 ---@param stream Stream
@@ -290,15 +286,23 @@ function NBT_LIST:Decode(stream)
 	self.type = stream:ReadUnsignedByte()
 	self.length = stream:ReadInt()
 
-	local ref = stream:Read(self.length --[[@as integer]])
-	self.data = c.malloc(self.length)
+	if not NBT.Types[self.type] then
+		return error('NBT_LIST invalid type')
+	end
 
-	ffi.copy(self.data, ref, self.length --[[@as integer]])
+	---@type NamedTag
+	---@diagnostic disable-next-line: assign-type-mismatch
+	local tag = NBT.Types[self.type]
+
+	for i = 0, self.length - 1 do
+		self.data[i] = tag()
+		self.data[i]:Decode(stream)
+	end
 end
 
-NBT_LIST.Free = NBT_BYTEARRAY.Free
-
-local List = ffi.metatype('struct nbt_list', NBT_LIST)
+local function List()
+	return setmetatable({ data = {}, length = 0, type = 0 }, NBT_LIST)
+end
 
 ---@class NBT_COMPOUND
 ---@field data table<string, NamedTag>

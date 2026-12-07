@@ -160,6 +160,7 @@ function encode.varLong(long)
 	for i = 0, length - 2 do
 		ref[i] = bit.bor(bit.band(long --[[@as integer]], 0x7fLL), 0x80LL)
 
+		---@diagnostic disable-next-line: param-type-mismatch
 		long = bit.rshift(long, 7LL)
 	end
 
