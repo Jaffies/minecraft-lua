@@ -14,6 +14,8 @@ local stringBuffer = require 'string.buffer'
 ---@field strtod fun(str : STRING, str_end : POINTER) : FLOAT
 ---@field c32rtomb fun(s : INT, c32 : INT, ps : mbstate_t) : POINTER
 
+os.setlocale('en_US.UTF-8')
+
 ffi.cdef([[
 	const void *memchr(const void *s, int c, size_t n);
 	size_t strspn( const char* dest, const char* src );
@@ -214,27 +216,20 @@ end
 ---@param buff POINTER
 ---@param length INT
 local function findStrLength(buff, length)
-	local endPointer = ffi.cast('unsigned char*', c.memchr(buff, 34, length))
 	local newBuff = ffi.cast('unsigned char*', buff)
 
-	while (endPointer ~= nil) do
-		if endPointer == newBuff or endPointer[-1] ~= 92 then
-			break
-		end
-
-		if endPointer - newBuff >= length - 1 then
-			return error('Couldnt decode strng')
-		end
-
-		endPointer = ffi.cast('unsigned char*', c.memchr(endPointer + 1, 34,
-			length - (endPointer - buff)))
+	if newBuff[0] == 34 then
+		return 0
 	end
 
-	if endPointer == nil then
-		return error('Couldnt decode string')
-	end
+	local escaped = false
+	for i = 0, tonumber(length - 1) do
+		if newBuff[i] == 34 and not escaped then
+			return i
+		end
 
-	return endPointer - newBuff
+		escaped = newBuff[i] == 92
+	end
 end
 
 local charLookups = {
@@ -273,49 +268,60 @@ local function tryDecodeString(buff, length)
 		return "", 2
 	end
 
+	if c.strcspn(startBuff, '\\') >= strLength then
+		return ffi.string(startBuff, strLength), strLength + 2
+	end
+
 	local stringBuff = ffi.new('unsigned char[?]', strLength) --Max length of str
 	local stringBuffStart = 0
 
-	local i = 0
-	while i < strLength do
+	local escaped = false
+	local numberI = 0
+
+	local startHex = false
+	for i = 0, strLength - 1 do
 		local char = startBuff[i]
-		if char == 92 and i < strLength - 1 then
-			local nextChar = startBuff[i + 1]
 
-			if nextChar == 117 and i < strLength - 5 then
-				local endStr = ffi.new('unsigned char*[1]', startBuff + i + 6)
-				local int = c.strtol(startBuff + i + 2, endStr, 16)
+		if escaped then
+			if startHex then
+				numberI = numberI + 1
 
-				local current = os.setlocale('')
+				if numberI >= 4 then
+					escaped = false
+					startHex = false
 
-				os.setlocale('en_US.UTF-8')
+					numberI = 0
 
-				---@class mbstate_t
-				local mbstate = ffi.new('mbstate_t')
+					local endStr = ffi.new('unsigned char*[1]', nil)
 
-				local bytesWritten = c.c32rtomb(stringBuff + stringBuffStart, int, mbstate)
+					local str = ffi.new('unsigned char[5]')
+					ffi.copy(str, startBuff + (i - 3), 4)
+					str[4] = 0
 
-				if bytesWritten > 0 then
-					stringBuffStart = stringBuffStart + bytesWritten
+					local int = c.strtol(str, endStr, 16)
+
+					---@class mbstate_t
+					local mbstate = ffi.new('mbstate_t')
+
+					local bytesWritten = c.c32rtomb(stringBuff + stringBuffStart, int, mbstate)
+
+					if bytesWritten > 0 then
+						stringBuffStart = stringBuffStart + bytesWritten
+					end
 				end
-
-				os.setlocale(current)
-
-				i = i + 6
-			elseif charLookups[nextChar] then
-				stringBuff[stringBuffStart] = charLookups[nextChar]
+			elseif char == 117 then
+				startHex = true
+			else
+				stringBuff[stringBuffStart] = charLookups[char] or 0
 				stringBuffStart = stringBuffStart + 1
 
-				i = i + 2
-			else
-				---@diagnostic disable-next-line: return-type-mismatch
-				return error('Could not decode escaped character'), 0
+				escaped = false
 			end
+		elseif char == 92 then
+			escaped = true
 		else
 			stringBuff[stringBuffStart] = char
 			stringBuffStart = stringBuffStart + 1
-
-			i = i + 1
 		end
 	end
 
