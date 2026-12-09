@@ -1,6 +1,6 @@
 local hook = require 'hooks'
 local Socket = require 'sockets'
-local DT = require 'datatypes'
+local json = require 'json'
 
 local socket = Socket()
 local ffi = require 'ffi'
@@ -34,56 +34,44 @@ socket:SetTimeout(1000 / 50)
 
 socket:Close()
 
-print('====ENCODE====')
-print('boolean', DT.encode.boolean(true), DT.encode.boolean(false))
-print('byte', DT.encode.byte(-10), DT.encode.byte(-129), DT.encode.byte(124), DT.encode.byte(130))
-print('unsigned byte', DT.encode.unsignedByte(-120), DT.encode.unsignedByte(-129), DT.encode.unsignedByte(124),
-	DT.encode.unsignedByte(150))
-print('short', DT.encode.short(100), DT.encode.short(-100), DT.encode.short(32760), DT.encode.short(-32760))
-print('unsigned short', DT.encode.unsignedShort(100), DT.encode.unsignedShort(-100), DT.encode.unsignedShort(65535),
-	DT.encode.unsignedShort(-65535))
-print('int', DT.encode.int(123), DT.encode.int(485))
-print('long', DT.encode.long(10LL), DT.encode.long(-10LL), DT.encode.long(-9223372036854775808LL))
-print('float', DT.encode.float(-1), DT.encode.float(1.000000000001), DT.encode.float(1), DT.encode.float(1.3))
-print('double', DT.encode.double(-1), DT.encode.double(1.000000000001), DT.encode.double(1), DT.encode.double(1.3))
+-- print('json.escape', json.escape('I try to "Escape" the special characters (" and \\) for JSON!'))
 
-local function tobytes(buffer)
-	local str = buffer:tostring()
+-- local template = json.createTemplate({
+-- 	a = "%i",
+-- 	b = false,
+-- 	c = 3,
+-- 	d = "[1,2,3,4,5]", -- Custom data
+-- 	e = "%q",
+-- 	f = {
+-- 		test1 = 10,
+-- 		test2 = "%u"
+-- 	},
+-- 	g = { 10, 10, "%i" },
+-- })
+--
+-- template.data.a = 10
+-- template.data.e = "Hi!"
+-- template.data.f.test2 = 1024
+-- template.data.g[3] = -10
 
-	return string.byte(str, 1, #str)
-end
+-- print(template:Encode())
+-- print(json.encode({ a = 1024, b = false, c = '"BASED"', d = { 1, 2, 3, 4 }, e = { I = "Hate", Jews = true } }))
 
-print('VarInt (0)', tobytes(DT.encode.varInt(0)))
-print('VarInt (1)', tobytes(DT.encode.varInt(1)))
-print('VarInt (2)', tobytes(DT.encode.varInt(2)))
-print('VarInt (127)', tobytes(DT.encode.varInt(127)))
-print('VarInt (128)', tobytes(DT.encode.varInt(128)))
-print('VarInt (255)', tobytes(DT.encode.varInt(255)))
-print('VarInt (25565)', tobytes(DT.encode.varInt(25565)))
-print('VarInt (-1)', tobytes(DT.encode.varInt(-1)))
-print('VarInt (-2147483648)', tobytes(DT.encode.varInt(-2147483648)))
+-- print(json.decode(
+-- '   "It works with \\"escaped\\" characters (such as \\n, \\\\, \\t, etc) LOL it even has \\u0416 unicode support!"  '))
 
-print('VarLong (1)', tobytes(DT.encode.varLong(1LL)))
-print('VarLong (128)', tobytes(DT.encode.varLong(128LL)))
-print('VarLong (25565)', tobytes(DT.encode.varLong(25565LL)))
-print('VarLong (-1)', tobytes(DT.encode.varLong(-1LL)))
-print('VarLong (-2147483648)', tobytes(DT.encode.varLong(-2147483648LL)))
+-- for i = 1, 10000 do
+-- 	local tab, len = json.decode('[ [1, 2, 3], ["Ahahahah"], false, "I hate \\"Jews\\""]')
+-- end
+--print(json.encode(tab))
+local data = {
+	MyName = "Anton",
+	ImGood = 123,
+	'Some',
+	'Array',
+	'Values'
+}
+local encoded = json.encode(data)
+print(encoded)
 
-print('String (ILoveMinecraft!)', DT.encode.string('ILoveMinecraft'), tobytes(DT.encode.string('ILoveMinecraft')))
-
-print('====DECODE====')
-print('boolean', DT.decode.boolean(DT.encode.boolean(false)), DT.decode.boolean(DT.encode.boolean(true)))
-print('byte', DT.decode.byte(DT.encode.byte(12)), DT.decode.byte(DT.encode.byte(-40)))
-print('unsigned byte', DT.decode.unsignedByte(DT.encode.unsignedByte(240)),
-	DT.decode.unsignedByte(DT.encode.unsignedByte(40)))
-print('short', DT.decode.short(DT.encode.short(-1000)), DT.decode.short(DT.encode.short(2048)))
-print('unsigned short', DT.decode.unsignedShort(DT.encode.unsignedShort(65000)),
-	DT.decode.unsignedShort(DT.encode.short(4096)))
-print('int', DT.decode.int(DT.encode.int(-1000000)), DT.decode.int(DT.encode.int(2000000)))
-print('long', DT.decode.long(DT.encode.long(-8000000000LL)), DT.decode.long(DT.encode.long(10000000000LL)))
-print('float', DT.decode.float(DT.encode.float(-10.5)), DT.decode.float(DT.encode.float(20.002)))
-print('double', DT.decode.double(DT.encode.double(-10.5)), DT.decode.double(DT.encode.double(20.002)))
-print('VarInt(25565, -1)', DT.decode.varInt(DT.encode.varInt(25565)), DT.decode.varInt(DT.encode.varInt(-1)))
-print('VarLong(25565, -1)', DT.decode.varLong(DT.encode.varLong(25565LL)), DT.decode.varLong(DT.encode.varLong(-1LL)))
-print('String (ILoveMinecraft!)', DT.decode.string(DT.encode.string('ILoveMinecraft!')))
-print('StringAsBuffer (ILoveMinecraft!)', DT.decode.stringAsBuffer(DT.encode.string('ILoveMinecraft!')))
+print(json.encode(json.decode(encoded)))
